@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import QRCode from 'qrcode'
 import * as XLSX from 'xlsx'
-import pako from 'pako'
+import { deflate } from 'pako'
 import './App.css'
 
 type Tab = 'home' | 'generator' | 'protocols' | 'submit' | 'privacy' | 'terms'
@@ -15,7 +15,6 @@ interface ProtocolItem {
   compactProtocol: object
 }
 
-// Exact Base64 converter matching protocol_qr_generator.html
 function uint8ArrayToBase64(bytes: Uint8Array): string {
   let binary = ''
   const len = bytes.byteLength
@@ -27,20 +26,18 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-// Convert a JS object into the LP1 / LPC optical protocol chunk format exactly as in protocol_qr_generator.html
 function encodeToHoodSidePayload(compactObj: object, maxChunkBytes: number = 600): string[] {
   const jsonStr = JSON.stringify(compactObj)
-  const compressed = pako.deflate(new TextEncoder().encode(jsonStr))
+  const compressed = deflate(new TextEncoder().encode(jsonStr))
   const fullPayload = 'LP1:' + uint8ArrayToBase64(compressed)
 
   const totalBytes = new TextEncoder().encode(fullPayload).length
-
   if (totalBytes <= maxChunkBytes) {
     return [fullPayload]
   }
 
   const sessionId = Math.random().toString(36).substring(2, 6).toUpperCase()
-  const headerReserve = 18 // approx header: LPC:XXXX:99/99:
+  const headerReserve = 18
   const sliceSize = maxChunkBytes - headerReserve
   const totalParts = Math.ceil(fullPayload.length / sliceSize)
   const chunks: string[] = []
@@ -53,7 +50,7 @@ function encodeToHoodSidePayload(compactObj: object, maxChunkBytes: number = 600
   return chunks
 }
 
-function extractTableFromWorkbook(workbook: XLSX.WorkBook, rawSource: string) {
+function extractTableFromWorkbook(workbook: any, rawSource: string) {
   let targetSheetName = ''
   let targetRange: string | undefined = undefined
   const trimmed = String(rawSource || '').trim().replace(/^=/, '')
@@ -67,11 +64,11 @@ function extractTableFromWorkbook(workbook: XLSX.WorkBook, rawSource: string) {
     targetSheetName = parts[0].replace(/^['"]|['"]$/g, '')
     targetRange = parts[1].replace(/\$/g, '')
   } else {
-    const matchingSheet = workbook.SheetNames.find((s) => s.toLowerCase() === refToParse.toLowerCase())
+    const matchingSheet = workbook.SheetNames.find((s: string) => s.toLowerCase() === refToParse.toLowerCase())
     if (matchingSheet) {
       targetSheetName = matchingSheet
     } else {
-      const fallbackSheet = workbook.SheetNames.find((s) => !['variables', 'steps'].includes(s.toLowerCase())) || workbook.SheetNames[0]
+      const fallbackSheet = workbook.SheetNames.find((s: string) => !['variables', 'steps'].includes(s.toLowerCase())) || workbook.SheetNames[0]
       targetSheetName = fallbackSheet
       targetRange = refToParse.replace(/\$/g, '')
     }
@@ -110,7 +107,7 @@ function extractTableFromWorkbook(workbook: XLSX.WorkBook, rawSource: string) {
     }
     if (headerRowIdx >= rawGrid.length) return { headers: [], rows: [] }
 
-    const headers = (rawGrid[headerRowIdx] || []).map((h) => String(h ?? '').trim())
+    const headers = (rawGrid[headerRowIdx] || []).map((h: any) => String(h ?? '').trim())
     let maxCols = headers.length
     for (let r = headerRowIdx + 1; r < rawGrid.length; r++) {
       if (rawGrid[r] && rawGrid[r].length > maxCols) maxCols = rawGrid[r].length
@@ -120,7 +117,7 @@ function extractTableFromWorkbook(workbook: XLSX.WorkBook, rawSource: string) {
     const rows: string[][] = []
     for (let r = headerRowIdx + 1; r < rawGrid.length; r++) {
       const row = rawGrid[r] || []
-      if (row.every((c) => c === '')) continue
+      if (row.every((c: any) => c === '')) continue
       const rowCells: string[] = []
       for (let c = 0; c < maxCols; c++) rowCells.push(String(row[c] ?? '').trim())
       rows.push(rowCells)
@@ -131,12 +128,12 @@ function extractTableFromWorkbook(workbook: XLSX.WorkBook, rawSource: string) {
   }
 }
 
-function parseWorkbookToCompact(workbook: XLSX.WorkBook, defaultTitle: string) {
+function parseWorkbookToCompact(workbook: any, defaultTitle: string) {
   const variables: any[] = []
-  const varSheetKey = workbook.SheetNames.find((s) => s.toLowerCase() === 'variables')
+  const varSheetKey = workbook.SheetNames.find((s: string) => s.toLowerCase() === 'variables')
   if (varSheetKey) {
     const rawVars: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[varSheetKey])
-    rawVars.forEach((row) => {
+    rawVars.forEach((row: any) => {
       const key = String(row.VariableKey || row.variablekey || row.Variable || row.variable || '').trim()
       if (key) {
         variables.push([
@@ -150,14 +147,14 @@ function parseWorkbookToCompact(workbook: XLSX.WorkBook, defaultTitle: string) {
     })
   }
 
-  const stepsSheetKey = workbook.SheetNames.find((s) => s.toLowerCase() === 'steps')
+  const stepsSheetKey = workbook.SheetNames.find((s: string) => s.toLowerCase() === 'steps')
   if (!stepsSheetKey) throw new Error("Missing required 'Steps' worksheet")
 
   const rawSteps: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[stepsSheetKey], { defval: '' })
   const steps: any[] = []
   let currentStep: any = null
 
-  rawSteps.forEach((rawRow) => {
+  rawSteps.forEach((rawRow: any) => {
     const row: Record<string, any> = {}
     Object.entries(rawRow).forEach(([k, v]) => {
       row[k.trim().toLowerCase().replace(/[\s-]+/g, '_')] = v
@@ -321,7 +318,7 @@ export default function App() {
         margin: 2,
         errorCorrectionLevel: 'L',
         color: { dark: '#000000', light: '#ffffff' }
-      })
+      }).catch((e: any) => console.error('Canvas render error:', e))
     }
   }, [qrFrames, currentFrameIndex])
 
@@ -342,7 +339,7 @@ export default function App() {
         margin: 2,
         errorCorrectionLevel: 'L',
         color: { dark: '#000000', light: '#ffffff' }
-      })
+      }).catch((e: any) => console.error('Modal canvas render error:', e))
     }
   }, [modalFrames, modalFrameIndex])
 
@@ -362,7 +359,7 @@ export default function App() {
         const title = file.name.replace(/\.[^/.]+$/, '')
         const compactProtocol = parseWorkbookToCompact(workbook, title)
 
-        // 600 bytes default chunk size exactly matching protocol_qr_generator.html
+        // 600-byte optical chunking matching protocol_qr_generator.html
         const chunks = encodeToHoodSidePayload(compactProtocol, 600)
         setCurrentFrameIndex(0)
         setQrFrames(chunks)
@@ -407,9 +404,8 @@ export default function App() {
         </nav>
       </header>
 
-      {/* Main Container */}
+      {/* Main Content */}
       <main className="main-content">
-        {/* TAB 1: HOME */}
         {activeTab === 'home' && (
           <div>
             <section className="hero-section">
@@ -452,7 +448,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: QR GENERATOR */}
         {activeTab === 'generator' && (
           <div className="generator-box">
             <h2>Web SOP QR Generator</h2>
@@ -498,7 +493,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 3: PROTOCOL LIBRARY */}
         {activeTab === 'protocols' && (
           <div>
             <h2>Validated Protocol Library</h2>
@@ -530,7 +524,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: COMMUNITY */}
         {activeTab === 'submit' && (
           <div className="generator-box">
             <h2>Share Your SOP With The Wet-Lab Community</h2>
@@ -550,7 +543,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: PRIVACY POLICY */}
         {activeTab === 'privacy' && (
           <div className="legal-container">
             <h1>Privacy Policy</h1>
@@ -565,7 +557,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 6: TERMS */}
         {activeTab === 'terms' && (
           <div className="legal-container">
             <h1>Terms of Service</h1>
@@ -578,7 +569,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Protocol QR Modal */}
       {modalProtocol && (
         <div className="modal-overlay" onClick={() => setModalProtocol(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
@@ -602,7 +592,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Footer */}
       <footer className="footer">
         <div>© {new Date().getFullYear()} HoodSide. Built for cleanrooms, biosafety cabinets, and wet-labs.</div>
         <div className="footer-links">
