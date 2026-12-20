@@ -12,43 +12,212 @@ interface ProtocolItem {
   category: string
   description: string
   steps: number
-  compactProtocol: {
-    t: string
-    v?: any[]
-    s: any[]
-  }
+  compactProtocol: object
 }
 
-// Convert a JS object into the LP1 / LPC optical protocol chunk format
-function encodeToHoodSidePayload(protocolObj: object, maxChunkBytes: number = 550): string[] {
-  const jsonStr = JSON.stringify(protocolObj)
-  const compressed = pako.deflate(new TextEncoder().encode(jsonStr), { level: 9 })
-
-  // Convert binary Uint8Array to base64
+// Exact Base64 converter matching protocol_qr_generator.html
+function uint8ArrayToBase64(bytes: Uint8Array): string {
   let binary = ''
-  const len = compressed.byteLength
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(compressed[i])
+  const len = bytes.byteLength
+  const chunkSize = 8192
+  for (let i = 0; i < len; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, len))
+    binary += String.fromCharCode.apply(null, chunk as unknown as number[])
   }
-  const b64 = btoa(binary)
-  const fullPayload = `LP1:${b64}`
+  return btoa(binary)
+}
 
-  if (fullPayload.length <= maxChunkBytes) {
+// Convert a JS object into the LP1 / LPC optical protocol chunk format exactly as in protocol_qr_generator.html
+function encodeToHoodSidePayload(compactObj: object, maxChunkBytes: number = 600): string[] {
+  const jsonStr = JSON.stringify(compactObj)
+  const compressed = pako.deflate(new TextEncoder().encode(jsonStr))
+  const fullPayload = 'LP1:' + uint8ArrayToBase64(compressed)
+
+  const totalBytes = new TextEncoder().encode(fullPayload).length
+
+  if (totalBytes <= maxChunkBytes) {
     return [fullPayload]
   }
 
-  // Optical chunking LPC:SESSION:PART/TOTAL:SLICE
   const sessionId = Math.random().toString(36).substring(2, 6).toUpperCase()
-  const sliceSize = maxChunkBytes - 20
-  const totalChunks = Math.ceil(fullPayload.length / sliceSize)
+  const headerReserve = 18 // approx header: LPC:XXXX:99/99:
+  const sliceSize = maxChunkBytes - headerReserve
+  const totalParts = Math.ceil(fullPayload.length / sliceSize)
   const chunks: string[] = []
 
-  for (let i = 0; i < totalChunks; i++) {
-    const slice = fullPayload.slice(i * sliceSize, (i + 1) * sliceSize)
-    chunks.push(`LPC:${sessionId}:${i + 1}/${totalChunks}:${slice}`)
+  for (let i = 0; i < totalParts; i++) {
+    const slice = fullPayload.substring(i * sliceSize, (i + 1) * sliceSize)
+    chunks.push(`LPC:${sessionId}:${i + 1}/${totalParts}:${slice}`)
   }
 
   return chunks
+}
+
+function extractTableFromWorkbook(workbook: XLSX.WorkBook, rawSource: string) {
+  let targetSheetName = ''
+  let targetRange: string | undefined = undefined
+  const trimmed = String(rawSource || '').trim().replace(/^=/, '')
+
+  const names = workbook.Workbook?.Names || []
+  const foundNamedRange = names.find((n: any) => n.Name && n.Name.toLowerCase() === trimmed.toLowerCase())
+  const refToParse = (foundNamedRange && (foundNamedRange as any).Ref) ? (foundNamedRange as any).Ref : trimmed
+
+  if (refToParse.includes('!')) {
+    const parts = refToParse.split('!')
+    targetSheetName = parts[0].replace(/^['"]|['"]$/g, '')
+    targetRange = parts[1].replace(/\$/g, '')
+  } else {
+    const matchingSheet = workbook.SheetNames.find((s) => s.toLowerCase() === refToParse.toLowerCase())
+    if (matchingSheet) {
+      targetSheetName = matchingSheet
+    } else {
+      const fallbackSheet = workbook.SheetNames.find((s) => !['variables', 'steps'].includes(s.toLowerCase())) || workbook.SheetNames[0]
+      targetSheetName = fallbackSheet
+      targetRange = refToParse.replace(/\$/g, '')
+    }
+  }
+
+  const actualSheetKey = Object.keys(workbook.Sheets).find((k) => k.toLowerCase() === targetSheetName.toLowerCase())
+  const sheet = actualSheetKey ? workbook.Sheets[actualSheetKey] : undefined
+  if (!sheet) return { headers: ['Error'], rows: [[`Sheet "${targetSheetName}" not found`]] }
+
+  const rangeToUse = targetRange || sheet['!ref']
+  if (!rangeToUse) return { headers: [], rows: [] }
+
+  try {
+    const decodedRange = XLSX.utils.decode_range(rangeToUse)
+    const rawGrid: string[][] = []
+
+    for (let r = decodedRange.s.r; r <= decodedRange.e.r; r++) {
+      const rowCells: string[] = []
+      for (let c = decodedRange.s.c; c <= decodedRange.e.c; c++) {
+        const cellAddress = XLSX.utils.encode_cell({ r, c })
+        const cell = sheet[cellAddress]
+        let cellValue = ''
+        if (cell) {
+          if (cell.v !== undefined && cell.v !== null) cellValue = String(cell.v).trim()
+          else if (cell.w !== undefined && cell.w !== null) cellValue = String(cell.w).trim()
+        }
+        rowCells.push(cellValue)
+      }
+      rawGrid.push(rowCells)
+    }
+
+    if (rawGrid.length === 0) return { headers: [], rows: [] }
+    let headerRowIdx = 0
+    while (headerRowIdx < rawGrid.length && (!rawGrid[headerRowIdx] || rawGrid[headerRowIdx].every((c) => c === ''))) {
+      headerRowIdx++
+    }
+    if (headerRowIdx >= rawGrid.length) return { headers: [], rows: [] }
+
+    const headers = (rawGrid[headerRowIdx] || []).map((h) => String(h ?? '').trim())
+    let maxCols = headers.length
+    for (let r = headerRowIdx + 1; r < rawGrid.length; r++) {
+      if (rawGrid[r] && rawGrid[r].length > maxCols) maxCols = rawGrid[r].length
+    }
+    while (headers.length < maxCols) headers.push('')
+
+    const rows: string[][] = []
+    for (let r = headerRowIdx + 1; r < rawGrid.length; r++) {
+      const row = rawGrid[r] || []
+      if (row.every((c) => c === '')) continue
+      const rowCells: string[] = []
+      for (let c = 0; c < maxCols; c++) rowCells.push(String(row[c] ?? '').trim())
+      rows.push(rowCells)
+    }
+    return { headers, rows }
+  } catch (err: any) {
+    return { headers: ['Error'], rows: [[err.message || 'Could not parse table']] }
+  }
+}
+
+function parseWorkbookToCompact(workbook: XLSX.WorkBook, defaultTitle: string) {
+  const variables: any[] = []
+  const varSheetKey = workbook.SheetNames.find((s) => s.toLowerCase() === 'variables')
+  if (varSheetKey) {
+    const rawVars: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[varSheetKey])
+    rawVars.forEach((row) => {
+      const key = String(row.VariableKey || row.variablekey || row.Variable || row.variable || '').trim()
+      if (key) {
+        variables.push([
+          key,
+          String(row.Label || row.label || key).trim(),
+          String(row.Type || row.type || 'text').toLowerCase() === 'number' ? 1 : 0,
+          String(row.Default ?? row.default ?? ''),
+          row.Unit || row.unit ? String(row.Unit || row.unit).trim() : ''
+        ])
+      }
+    })
+  }
+
+  const stepsSheetKey = workbook.SheetNames.find((s) => s.toLowerCase() === 'steps')
+  if (!stepsSheetKey) throw new Error("Missing required 'Steps' worksheet")
+
+  const rawSteps: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[stepsSheetKey], { defval: '' })
+  const steps: any[] = []
+  let currentStep: any = null
+
+  rawSteps.forEach((rawRow) => {
+    const row: Record<string, any> = {}
+    Object.entries(rawRow).forEach(([k, v]) => {
+      row[k.trim().toLowerCase().replace(/[\s-]+/g, '_')] = v
+    })
+
+    const rawTitle = String(row['title'] || '').trim()
+    const rawInstruction = String(row['instruction'] || '').trim()
+    const rawTimer = String(row['timer'] || '').trim()
+    const rawStepVal = row['step']
+    const parsedStepVal = rawStepVal !== undefined && String(rawStepVal).trim() !== '' ? parseInt(String(rawStepVal), 10) : undefined
+
+    const isNewStep = !currentStep || (parsedStepVal !== undefined && parsedStepVal !== currentStep.n) || (parsedStepVal === undefined && rawTitle !== '')
+
+    if (isNewStep) {
+      const stepNumber = parsedStepVal !== undefined ? parsedStepVal : steps.length + 1
+      currentStep = {
+        n: stepNumber,
+        t: rawTitle || `Step ${stepNumber}`,
+        i: rawInstruction || '',
+        tm: rawTimer || '',
+        e: []
+      }
+      steps.push(currentStep)
+    } else {
+      if (!currentStep.t && rawTitle) currentStep.t = rawTitle
+      if (!currentStep.i && rawInstruction) currentStep.i = rawInstruction
+      if (!currentStep.tm && rawTimer) currentStep.tm = rawTimer
+    }
+
+    const rawType = String(row['type'] || '').trim().toLowerCase()
+    const cleanType = rawType.replace(/[\s_-]+/g, '')
+    const rawLabel = String(row['label'] || row['input_description'] || row['calculation_label'] || '').trim()
+    const rawVar = String(row['variable'] || row['input_variable'] || row['output_variable'] || '').trim()
+    const rawValExpr = String(row['value_or_expression'] ?? row['value'] ?? row['expression'] ?? row['calculation_formula'] ?? '').trim()
+    const rawUnit = String(row['unit'] || row['output_units'] || '').trim()
+    const rawOptions = String(row['options'] || '').trim()
+    const rawOptionsLower = rawOptions.toLowerCase()
+    const hasCheckbox = rawOptionsLower.includes('chk') || rawOptionsLower.includes('check') ? 1 : 0
+    const isSilent = rawOptionsLower.includes('silent') || String(row['silent'] ?? '').toLowerCase() === 'true' ? 1 : 0
+    const scaleMatch = rawOptions.match(/scale:([a-zA-Z0-9_.]+)/i)
+    const scaleVar = scaleMatch ? scaleMatch[1].trim() : ''
+
+    if (cleanType === 'platemap' || cleanType === 'plate') {
+      const { headers, rows } = extractTableFromWorkbook(workbook, rawValExpr || rawLabel)
+      currentStep.e.push(['pm', rawLabel || 'Plate Map', rawValExpr, headers, rows])
+    } else if (cleanType === 'table') {
+      const { headers, rows } = extractTableFromWorkbook(workbook, rawValExpr || rawLabel)
+      currentStep.e.push(['tb', rawLabel || 'Reference Table', rawValExpr, headers, rows, scaleVar, hasCheckbox])
+    } else if (cleanType === 'number' || cleanType === 'text') {
+      currentStep.e.push(['r', rawVar, rawLabel, cleanType === 'number' ? 1 : 0, rawValExpr])
+    } else if (cleanType === 'calc' || rawValExpr) {
+      currentStep.e.push(['c', rawLabel, rawValExpr, rawUnit, rawVar, hasCheckbox, isSilent])
+    }
+  })
+
+  return {
+    t: defaultTitle || 'Standard Laboratory Protocol',
+    v: variables,
+    s: steps
+  }
 }
 
 const PRESET_PROTOCOLS: ProtocolItem[] = [
@@ -140,7 +309,7 @@ export default function App() {
     if (qrFrames.length <= 1) return
     const interval = setInterval(() => {
       setCurrentFrameIndex((prev) => (prev + 1) % qrFrames.length)
-    }, 450)
+    }, 400)
     return () => clearInterval(interval)
   }, [qrFrames])
 
@@ -161,7 +330,7 @@ export default function App() {
     if (modalFrames.length <= 1) return
     const interval = setInterval(() => {
       setModalFrameIndex((prev) => (prev + 1) % modalFrames.length)
-    }, 450)
+    }, 400)
     return () => clearInterval(interval)
   }, [modalFrames])
 
@@ -183,125 +352,25 @@ export default function App() {
     reader.onload = async (e) => {
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer)
-        const workbook = XLSX.read(data, { type: 'array' })
-        const sheetMap = new Map<string, string>()
-        workbook.SheetNames.forEach((name) => sheetMap.set(name.trim().toLowerCase(), name))
-
-        // 1. Parse Variables
-        const variables: any[] = []
-        if (sheetMap.has('variables')) {
-          const varSheet = workbook.Sheets[sheetMap.get('variables')!]
-          const varRows: any[] = XLSX.utils.sheet_to_json(varSheet, { header: 1 })
-          if (varRows.length > 1) {
-            const header = varRows[0].map((h: any) => String(h || '').trim().toLowerCase())
-            const keyCol = header.findIndex((h: string) => h === 'variablekey' || h === 'variable')
-            const labelCol = header.findIndex((h: string) => h === 'label')
-            const typeCol = header.findIndex((h: string) => h === 'type')
-            const defaultCol = header.findIndex((h: string) => h === 'default')
-            const unitCol = header.findIndex((h: string) => h === 'unit')
-
-            for (let r = 1; r < varRows.length; r++) {
-              const row = varRows[r]
-              if (!row || keyCol < 0 || !row[keyCol]) continue
-              const key = String(row[keyCol]).trim()
-              const label = labelCol >= 0 && row[labelCol] ? String(row[labelCol]).trim() : key
-              const isNum = typeCol >= 0 && String(row[typeCol]).toLowerCase() === 'number' ? 1 : 0
-              const def = defaultCol >= 0 && row[defaultCol] !== undefined ? String(row[defaultCol]).trim() : ''
-              const unit = unitCol >= 0 && row[unitCol] ? String(row[unitCol]).trim() : ''
-              variables.push([key, label, isNum, def, unit])
-            }
-          }
-        }
-
-        // 2. Parse Steps
-        const stepsSheetName = sheetMap.get('steps')
-        if (!stepsSheetName) {
-          throw new Error("Missing required 'Steps' sheet in workbook.")
-        }
-        const stepsSheet = workbook.Sheets[stepsSheetName]
-        const stepRows: any[] = XLSX.utils.sheet_to_json(stepsSheet, { header: 1 })
-        if (stepRows.length < 2) {
-          throw new Error("'Steps' sheet is empty.")
-        }
-
-        const stepHeader = stepRows[0].map((h: any) =>
-          String(h || '').trim().toLowerCase().replace(/\s+/g, '_').replace(/-/g, '_')
-        )
-        const getCol = (names: string[]) => stepHeader.findIndex((h: string) => names.includes(h))
-
-        const titleIdx = getCol(['title'])
-        const instIdx = getCol(['instruction', 'instructions'])
-        const timerIdx = getCol(['timer'])
-        const stepIdx = getCol(['step', 'step_number'])
-        const typeIdx = getCol(['type'])
-        const labelIdx = getCol(['label', 'input_description', 'calculation_label'])
-        const varIdx = getCol(['variable', 'input_variable', 'output_variable'])
-        const exprIdx = getCol(['value_or_expression', 'value', 'expression', 'calculation_formula'])
-        const unitIdx = getCol(['unit', 'output_units'])
-        const optionsIdx = getCol(['options'])
-
-        const steps: any[] = []
-        let currentStep: any = null
-
-        for (let r = 1; r < stepRows.length; r++) {
-          const row = stepRows[r]
-          if (!row || row.length === 0) continue
-
-          const getVal = (idx: number) => (idx >= 0 && row[idx] !== undefined ? String(row[idx]).trim() : '')
-          const rawTitle = getVal(titleIdx)
-          const rawInst = getVal(instIdx)
-          const rawTimer = getVal(timerIdx)
-          const rawStepStr = getVal(stepIdx)
-          const parsedStepNum = /^\d+$/.test(rawStepStr) ? parseInt(rawStepStr, 10) : null
-
-          const isNewStep =
-            currentStep === null ||
-            (parsedStepNum !== null && parsedStepNum !== currentStep.n) ||
-            (parsedStepNum === null && Boolean(rawTitle))
-
-          if (isNewStep) {
-            const stepNum = parsedStepNum !== null ? parsedStepNum : steps.length + 1
-            currentStep = {
-              n: stepNum,
-              t: rawTitle || `Step ${stepNum}`,
-              i: rawInst,
-              tm: rawTimer,
-              e: []
-            }
-            steps.push(currentStep)
-          } else {
-            if (!currentStep.t && rawTitle) currentStep.t = rawTitle
-            if (!currentStep.i && rawInst) currentStep.i = rawInst
-            if (!currentStep.tm && rawTimer) currentStep.tm = rawTimer
-          }
-
-          const rawType = getVal(typeIdx).toLowerCase().replace(/[\s\-_]/g, '')
-          const rawLabel = getVal(labelIdx)
-          const rawVar = getVal(varIdx)
-          const rawExpr = getVal(exprIdx)
-          const rawUnit = getVal(unitIdx)
-          const rawOpts = getVal(optionsIdx).toLowerCase()
-
-          const hasChk = rawOpts.includes('chk') || rawOpts.includes('check') ? 1 : 0
-          const isSilent = rawOpts.includes('silent') ? 1 : 0
-
-          if (rawType.includes('number') || rawType.includes('text')) {
-            const isNum = rawType.includes('number') ? 1 : 0
-            currentStep.e.push(['r', rawVar, rawLabel, isNum, rawExpr])
-          } else if (rawType === 'calc' || rawExpr) {
-            currentStep.e.push(['c', rawLabel, rawExpr, rawUnit, rawVar, hasChk, isSilent])
-          }
-        }
+        const workbook = XLSX.read(data, {
+          type: 'array',
+          cellFormula: true,
+          cellNF: true,
+          cellText: true
+        })
 
         const title = file.name.replace(/\.[^/.]+$/, '')
-        const compactProtocol = { t: title, v: variables, s: steps }
+        const compactProtocol = parseWorkbookToCompact(workbook, title)
 
-        const chunks = encodeToHoodSidePayload(compactProtocol, 550)
+        // 600 bytes default chunk size exactly matching protocol_qr_generator.html
+        const chunks = encodeToHoodSidePayload(compactProtocol, 600)
         setCurrentFrameIndex(0)
         setQrFrames(chunks)
-        setGeneratorStatus(`Ready! ${steps.length} steps encoded into HoodSide LP1 format. Scan with app!`)
-      } catch (err) {
-        setGeneratorStatus(`Error parsing workbook: ${String(err)}`)
+        setGeneratorStatus(
+          `Success: "${title}" parsed! ${compactProtocol.s.length} steps generated ${chunks.length} optical QR code${chunks.length === 1 ? '' : 's'}.`
+        )
+      } catch (err: any) {
+        setGeneratorStatus(`Error reading spreadsheet: ${err.message || String(err)}`)
       }
     }
     reader.readAsArrayBuffer(file)
@@ -317,61 +386,9 @@ export default function App() {
 
   const handleOpenModal = (item: ProtocolItem) => {
     setModalProtocol(item)
-    const chunks = encodeToHoodSidePayload(item.compactProtocol, 550)
+    const chunks = encodeToHoodSidePayload(item.compactProtocol, 600)
     setModalFrameIndex(0)
     setModalFrames(chunks)
-  }
-
-  const downloadAirGappedHtml = () => {
-    const htmlContent = `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"/><title>HoodSide Air-Gapped SOP Generator</title>
-<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/pako/dist/pako.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
-<style>
-body{background:#0b0f19;color:#f1f5f9;font-family:sans-serif;text-align:center;padding:40px;}
-.box{border:2px dashed #263554;padding:30px;max-width:500px;margin:20px auto;border-radius:12px;}
-#c{background:#fff;padding:12px;border-radius:8px;margin-top:20px;}
-</style>
-</head>
-<body>
-<h1>Offline Air-Gapped SOP Generator</h1>
-<p>Cleanroom / SCIF Offline Ready</p>
-<div class="box">
-  <input type="file" id="f" accept=".xlsx,.xls" />
-  <div id="status" style="margin-top:15px;color:#06b6d4;"></div>
-  <canvas id="c" style="display:none;"></canvas>
-</div>
-<script>
-document.getElementById('f').addEventListener('change', function(e){
-  var reader = new FileReader();
-  reader.onload = function(evt){
-    try {
-      var wb = XLSX.read(new Uint8Array(evt.target.result), {type:'array'});
-      var sheet = wb.Sheets[wb.SheetNames[0]];
-      var rows = XLSX.utils.sheet_to_json(sheet);
-      var p = { t: "Offline Protocol", s: rows.map(function(r, i){ return { n: i+1, t: r.Title || ("Step " + (i+1)), i: r.Instruction || "", tm: r.Timer || "", e: [] }; }) };
-      var comp = pako.deflate(new TextEncoder().encode(JSON.stringify(p)), {level:9});
-      var b64 = btoa(String.fromCharCode.apply(null, comp));
-      var canvas = document.getElementById('c');
-      canvas.style.display = 'inline-block';
-      QRCode.toCanvas(canvas, "LP1:" + b64, {width:320, margin:2});
-      document.getElementById('status').innerText = 'Ready! Scan with HoodSide.';
-    } catch(err) {
-      document.getElementById('status').innerText = 'Error: ' + err.message;
-    }
-  };
-  reader.readAsArrayBuffer(e.target.files[0]);
-});
-</script>
-</body>
-</html>`
-    const blob = new Blob([htmlContent], { type: 'text/html' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = 'HoodSide_Offline_AirGap_Generator.html'
-    link.click()
   }
 
   return (
@@ -440,12 +457,8 @@ document.getElementById('f').addEventListener('change', function(e){
           <div className="generator-box">
             <h2>Web SOP QR Generator</h2>
             <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>
-              Drag and drop any validated HoodSide <code>.xlsx</code> protocol template. It encodes into the official LP1/LPC format client-side.
+              Drag and drop any validated HoodSide <code>.xlsx</code> protocol template. It parses completely client-side in your browser into the official LP1/LPC optical format.
             </p>
-
-            <button className="btn-secondary" style={{ marginBottom: '24px' }} onClick={downloadAirGappedHtml}>
-              💾 Download Air-Gapped Standalone Generator (.html)
-            </button>
 
             <div
               className={`dropzone ${dragActive ? 'drag-active' : ''}`}
@@ -477,8 +490,8 @@ document.getElementById('f').addEventListener('change', function(e){
                 <canvas ref={canvasRef} className="qr-canvas"></canvas>
                 <div className="qr-meta">
                   {qrFrames.length > 1
-                    ? `Animated Optical Packet ${currentFrameIndex + 1} of ${qrFrames.length} (Scan with HoodSide)`
-                    : 'HoodSide LP1 Optical QR Ready'}
+                    ? `Animated Frame ${currentFrameIndex + 1} of ${qrFrames.length} (Scan with HoodSide App)`
+                    : 'HoodSide LP1 Optical QR (Ready to Scan)'}
                 </div>
               </div>
             )}
