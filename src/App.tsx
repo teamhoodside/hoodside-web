@@ -18,10 +18,12 @@ interface ProtocolItem {
 function uint8ArrayToBase64(bytes: Uint8Array): string {
   let binary = ''
   const len = bytes.byteLength
-  const chunkSize = 8192
+  const chunkSize = 4096
   for (let i = 0; i < len; i += chunkSize) {
-    const chunk = bytes.subarray(i, Math.min(i + chunkSize, len))
-    binary += String.fromCharCode.apply(null, chunk as unknown as number[])
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, len))
+    for (let j = 0; j < slice.length; j++) {
+      binary += String.fromCharCode(slice[j])
+    }
   }
   return btoa(binary)
 }
@@ -94,6 +96,7 @@ function extractTableFromWorkbook(workbook: any, rawSource: string) {
         if (cell) {
           if (cell.v !== undefined && cell.v !== null) cellValue = String(cell.v).trim()
           else if (cell.w !== undefined && cell.w !== null) cellValue = String(cell.w).trim()
+          else if (cell.f) cellValue = String(cell.f).trim()
         }
         rowCells.push(cellValue)
       }
@@ -193,7 +196,7 @@ function parseWorkbookToCompact(workbook: any, defaultTitle: string) {
     const rawOptions = String(row['options'] || '').trim()
     const rawOptionsLower = rawOptions.toLowerCase()
     const hasCheckbox = rawOptionsLower.includes('chk') || rawOptionsLower.includes('check') ? 1 : 0
-    const isSilent = rawOptionsLower.includes('silent') || String(row['silent'] ?? '').toLowerCase() === 'true' ? 1 : 0
+    const isSilent = rawOptionsLower.includes('silent') || String(row['silent'] ?? '').toLowerCase() === 'true' || String(row['silent'] ?? '').toLowerCase() === 'yes' ? 1 : 0
     const scaleMatch = rawOptions.match(/scale:([a-zA-Z0-9_.]+)/i)
     const scaleVar = scaleMatch ? scaleMatch[1].trim() : ''
 
