@@ -1,0 +1,37 @@
+[
+  {
+    "filename": "CellTiter_Glo_2_0_HoodSide_Protocol.xlsx",
+    "category": "Cell Biology",
+    "description": "Luminescent cell viability assay quantifying ATP to determine metabolically active viable cells in microplates."
+  },
+  {
+    "filename": "Pierce_BCA_Protein_Assay_HoodSide_Protocol.xlsx",
+    "category": "Biochemistry",
+    "description": "Colorimetric bicinchoninic acid total protein quantification assay with dynamic BSA standard curve calculations."
+  },
+  {
+    "filename": "QIAGEN_Plasmid_Mini_HoodSide_Protocol.xlsx",
+    "category": "Molecular Biology",
+    "description": "Standard silica-membrane spin column purification of up to 20 µg molecular biology grade plasmid DNA."
+  },
+  {
+    "filename": "QIAGEN_Plasmid_Midi_HoodSide_Protocol.xlsx",
+    "category": "Molecular Biology",
+    "description": "Gravity-flow anion-exchange isolation of up to 100 µg transfection-grade plasmid DNA."
+  },
+  {
+    "filename": "QIAGEN_Plasmid_Maxi_HoodSide_Protocol.xlsx",
+    "category": "Molecular Biology",
+    "description": "High-yield gravity-flow anion-exchange isolation of up to 500 µg ultrapure transfection-grade plasmid DNA."
+  },
+  {
+    "filename": "SsoAdvanced_Universal_SYBR_Green_qPCR_HoodSide_Protocol.xlsx",
+    "category": "Genomics",
+    "description": "High-performance real-time quantitative PCR master mix setup with dynamic primer and template scaling."
+  },
+  {
+    "filename": "HoodSide_Quickstart_Template.xlsx",
+    "category": "Template",
+    "description": "Official HoodSide starter template featuring sample variables, steps, calculations, and plate maps."
+  }
+]

@@ -13,6 +13,7 @@ interface ProtocolItem {
   description: string
   steps: number
   compactProtocol: object
+  downloadUrl?: string
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -220,7 +221,7 @@ function parseWorkbookToCompact(workbook: any, defaultTitle: string) {
   }
 }
 
-const PRESET_PROTOCOLS: ProtocolItem[] = [
+const DEFAULT_PRESET_PROTOCOLS: ProtocolItem[] = [
   {
     id: 'bradford-assay',
     title: 'Bradford Protein Assay',
@@ -299,10 +300,59 @@ export default function App() {
   const [modalProtocol, setModalProtocol] = useState<ProtocolItem | null>(null)
   const [modalFrames, setModalFrames] = useState<string[]>([])
   const [modalFrameIndex, setModalFrameIndex] = useState(0)
+  const [protocols, setProtocols] = useState<ProtocolItem[]>(DEFAULT_PRESET_PROTOCOLS)
+  const [loadingProtocols, setLoadingProtocols] = useState<boolean>(false)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const modalCanvasRef = useRef<HTMLCanvasElement>(null)
+
+  // Auto-populate protocols from public/protocols/index.json
+  useEffect(() => {
+    async function fetchDynamicProtocols() {
+      try {
+        setLoadingProtocols(true)
+        const res = await fetch('/protocols/index.json')
+        if (!res.ok) return
+        const manifest: Array<{ filename: string; category?: string; description?: string }> = await res.json()
+        if (!Array.isArray(manifest) || manifest.length === 0) return
+
+        const loadedItems: ProtocolItem[] = []
+        for (const entry of manifest) {
+          try {
+            const fileRes = await fetch(`/protocols/${entry.filename}`)
+            if (!fileRes.ok) continue
+            const buffer = await fileRes.arrayBuffer()
+            const data = new Uint8Array(buffer)
+            const workbook = XLSX.read(data, { type: 'array', cellFormula: true, cellNF: true, cellText: true })
+            const title = entry.filename.replace(/\.[^/.]+$/, '').replace(/_/g, ' ')
+            const compact = parseWorkbookToCompact(workbook, title)
+            loadedItems.push({
+              id: entry.filename,
+              title: compact.t || title,
+              category: entry.category || 'Validated SOP',
+              description: entry.description || `Validated workbook containing ${compact.s.length} steps.`,
+              steps: compact.s.length,
+              compactProtocol: compact,
+              downloadUrl: `/protocols/${entry.filename}`
+            })
+          } catch (e) {
+            console.warn(`Could not parse protocol file ${entry.filename}:`, e)
+          }
+        }
+
+        if (loadedItems.length > 0) {
+          setProtocols([...loadedItems, ...DEFAULT_PRESET_PROTOCOLS])
+        }
+      } catch (err) {
+        console.info('Using default starter protocols.')
+      } finally {
+        setLoadingProtocols(false)
+      }
+    }
+
+    fetchDynamicProtocols()
+  }, [])
 
   // Animated QR loop for Generator
   useEffect(() => {
@@ -362,7 +412,6 @@ export default function App() {
         const title = file.name.replace(/\.[^/.]+$/, '')
         const compactProtocol = parseWorkbookToCompact(workbook, title)
 
-        // 600-byte optical chunking matching protocol_qr_generator.html
         const chunks = encodeToHoodSidePayload(compactProtocol, 600)
         setCurrentFrameIndex(0)
         setQrFrames(chunks)
@@ -499,12 +548,16 @@ export default function App() {
         {activeTab === 'protocols' && (
           <div>
             <h2>Validated Protocol Library</h2>
-            <p style={{ color: 'var(--text-muted)' }}>
-              Open-source starter SOP templates. Inspect the protocol and pop open the LP1 optical QR to scan directly into HoodSide.
+            <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>
+              Open-source starter SOP templates. Inspect the protocol, download the original Excel workbook, or open the LP1 optical QR to scan directly into HoodSide.
             </p>
 
+            {loadingProtocols && (
+              <p style={{ color: 'var(--accent-cyan)', marginBottom: '16px' }}>Refreshing protocols from repository...</p>
+            )}
+
             <div className="library-grid">
-              {PRESET_PROTOCOLS.map((p) => (
+              {protocols.map((p) => (
                 <div key={p.id} className="protocol-card">
                   <div>
                     <span className="protocol-badge">{p.category}</span>
@@ -515,10 +568,15 @@ export default function App() {
                     <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '14px' }}>
                       📋 {p.steps} bench steps with built-in timers
                     </div>
-                    <div className="card-actions">
+                    <div className="card-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                       <button className="btn-card-action" onClick={() => handleOpenModal(p)}>
                         View SOP QR 📱
                       </button>
+                      {p.downloadUrl && (
+                        <a href={p.downloadUrl} download className="btn-secondary" style={{ padding: '8px 14px', fontSize: '13px', textDecoration: 'none' }}>
+                          📥 Download .xlsx
+                        </a>
+                      )}
                     </div>
                   </div>
                 </div>
